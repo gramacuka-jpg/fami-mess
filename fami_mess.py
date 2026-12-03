@@ -16,7 +16,7 @@ def db():
     return con
 
 def h(p: str) -> str:
-    return hashlib.sha256(p.encode()).hexdigest()
+    return p  # TEMPORARY: plain text, hashing disabled for testing
 
 def init_db():
     con = db()
