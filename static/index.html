@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#1e1e2e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-512.png">
+<title>fami.mess</title>
+<style>
+  :root { --bg:#1e1e2e; --panel:#2a2a3c; --me:#4a6cf7; --them:#3a3a4e; --txt:#e6e6f0; --muted:#888; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { height:100%; margin:0; overscroll-behavior:none; }
+  body {
+    font:16px -apple-system,system-ui,sans-serif; background:var(--bg); color:var(--txt);
+    height:100dvh; display:flex; flex-direction:column;
+    padding-top:env(safe-area-inset-top);
+    padding-bottom:env(safe-area-inset-bottom);
+  }
+  #login {
+    padding:24px; display:flex; flex-direction:column; gap:14px;
+    max-width:400px; margin:auto; width:100%;
+  }
+  #login h1 { margin:0 0 8px; text-align:center; font-size:26px; }
+  #login input {
+    padding:16px; border-radius:12px; border:1px solid #444;
+    background:#222; color:var(--txt); font-size:16px;
+  }
+  #login button {
+    padding:16px; border-radius:12px; border:0; font-size:16px;
+    font-weight:600; color:#fff; background:var(--me);
+  }
+  #login button.secondary { background:#3a3a4e; }
+  #err { color:#f77; text-align:center; min-height:20px; font-size:14px; }
+  #app { display:none; flex:1; flex-direction:column; min-height:0; }
+  #head {
+    padding:10px 14px; background:var(--panel);
+    display:flex; align-items:center; gap:10px; flex-shrink:0;
+  }
+  #head select {
+    flex:1; padding:10px; border-radius:10px; background:#222;
+    color:var(--txt); border:1px solid #444; font-size:15px;
+  }
+  #head button {
+    padding:10px 14px; border-radius:10px; border:0;
+    background:#a33; color:#fff; font-weight:600;
+  }
+  #msgs {
+    flex:1; overflow-y:auto; padding:12px;
+    display:flex; flex-direction:column; gap:6px; -webkit-overflow-scrolling:touch;
+  }
+  .m { max-width:82%; padding:9px 13px; border-radius:16px; word-wrap:break-word; font-size:15px; }
+  .m.me { align-self:flex-end; background:var(--me); border-bottom-right-radius:4px; }
+  .m.them { align-self:flex-start; background:var(--them); border-bottom-left-radius:4px; }
+  .m small { display:block; opacity:.55; font-size:10px; margin-top:3px; }
+  #send {
+    display:flex; gap:8px; padding:10px; background:var(--panel); flex-shrink:0;
+  }
+  #send input {
+    flex:1; padding:14px; border-radius:12px; border:0;
+    background:#222; color:var(--txt); font-size:16px;
+  }
+  #send button {
+    padding:0 22px; border-radius:12px; border:0;
+    background:var(--me); color:#fff; font-size:20px; font-weight:700;
+  }
+  #offline { display:none; text-align:center; padding:6px; background:#a33; font-size:13px; }
+</style>
+</head>
+<body>
+
+<div id="login">
+  <h1>fami.mess</h1>
+  <input id="u" placeholder="имя" autocomplete="username" autocapitalize="none">
+  <input id="p" type="password" placeholder="пароль" autocomplete="current-password">
+  <button id="enter">Войти</button>
+  <button id="reg" class="secondary">Зарегистрироваться</button>
+  <div id="err"></div>
+</div>
+
+<div id="app">
+  <div id="offline">нет соединения — переподключаюсь…</div>
+  <div id="head">
+    <select id="peer"></select>
+    <button id="out">Выйти</button>
+  </div>
+  <div id="msgs"></div>
+  <div id="send">
+    <input id="txt" placeholder="сообщение…" autocomplete="off" enterkeyhint="send">
+    <button id="go">➤</button>
+  </div>
+</div><script>
+const $ = id => document.getElementById(id);
+let auth = null, uid = null, ws = null, peer = null;
+
+const b64 = s => btoa(unescape(encodeURIComponent(s)));
+const mkAuth = (u,p) => "Basic " + b64(u+":"+p);
+
+async function api(path, opts={}) {
+  opts.headers = Object.assign({}, opts.headers, { Authorization: auth });
+  const r = await fetch(path, opts);
+  if (!r.ok) throw new Error((await r.json().catch(()=>({}))).detail || r.status);
+  return r.json();
+}
+
+async function doRegister() {
+  const u = $("u").value.trim(), p = $("p").value;
+  if (!u || !p) return $("err").textContent = "заполни имя и пароль";
+  try {
+    const r = await fetch("/register", {
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({username:u, password:p})
+    });
+    if (r.status === 400) return $("err").textContent = "имя занято";
+    if (!r.ok) throw new Error(await r.text());
+    $("err").textContent = "готово, вхожу…";
+    doLogin();
+  } catch(e) { $("err").textContent = e.message; }
+}
+
+async function doLogin() {
+  const u = $("u").value.trim(), p = $("p").value;
+  if (!u || !p) return $("err").textContent = "заполни имя и пароль";
+  auth = mkAuth(u,p);
+  try {
+    const me = await api("/me");
+    uid = me.id;
+    localStorage.setItem("fami_auth", auth);
+    localStorage.setItem("fami_uid", uid);
+    $("login").style.display = "none";
+    $("app").style.display = "flex";
+    await loadPeers();
+    connectWS();
+  } catch(e) {
+    $("err").textContent = "неверный логин или пароль";
+    auth = null;
+  }
+}
+
+async function loadPeers() {
+  const list = await api("/users");
+  const sel = $("peer"); sel.innerHTML = "";
+  for (const u of list) {
+    const o = document.createElement("option");
+    o.value = u.id;
+    o.textContent = u.username;
+    sel.appendChild(o);
+  }
+  if (list.length) { peer = list[0].id; loadHistory(); }
+}
+
+async function loadHistory() {
+  if (!peer) return;
+  const h = await api(`/history?with_user=${peer}&limit=100`);
+  const box = $("msgs"); box.innerHTML = "";
+  for (const m of h) addMsg(m);
+  box.scrollTop = box.scrollHeight;
+}
+
+function addMsg(m) {
+  const d = document.createElement("div");
+  d.className = "m " + (m.from === uid ? "me" : "them");
+  const t = new Date(m.at);
+  const hh = t.getHours().toString().padStart(2,"0");
+  const mm = t.getMinutes().toString().padStart(2,"0");
+  d.innerHTML = `${esc(m.text)}<small>${hh}:${mm}</small>`;
+  $("msgs").appendChild(d);
+  $("msgs").scrollTop = $("msgs").scrollHeight;
+}
+const esc = s => s.replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+function connectWS() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+  ws.onopen = () => {
+    $("offline").style.display = "none";
+    const [u,p] = atob(auth.split(" ")[1]).split(":");
+    ws.send(JSON.stringify({username:u, password:p}));
+  };
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.error) { localStorage.clear(); location.reload(); return; }
+    addMsg(m);
+  };
+  ws.onclose = () => {
+    $("offline").style.display = "block";
+    setTimeout(connectWS, 2000);
+  };
+  ws.onerror = () => ws.close();
+}
+
+function sendMsg() {
+  const t = $("txt").value.trim();
+  if (!t || !ws || ws.readyState !== 1 || !peer) return;
+  ws.send(JSON.stringify({to: peer, text: t}));
+  $("txt").value = "";
+  $("txt").focus();
+}
+
+$("reg").onclick = doRegister;
+$("enter").onclick = doLogin;
+$("go").onclick = sendMsg;
+$("txt").addEventListener("keydown", e => { if (e.key === "Enter") sendMsg(); });
+$("peer").onchange = e => { peer = +e.target.value; loadHistory(); };
+$("out").onclick = () => { localStorage.clear(); location.reload(); };
+
+const saved = localStorage.getItem("fami_auth");
+if (saved) {
+  auth = saved; uid = +localStorage.getItem("fami_uid");
+  $("login").style.display = "none"; $("app").style.display = "flex";
+  loadPeers().then(connectWS).catch(() => {
+    localStorage.clear(); location.reload();
+  });
+}
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+</script>
+</body>
+</html>
