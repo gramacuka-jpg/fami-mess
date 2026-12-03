@@ -83,6 +83,16 @@
     padding:0 22px; border-radius:12px; border:0;
     background:var(--me); color:var(--me-txt); font-size:20px; font-weight:700;
   }
+  #peerwrap { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; }
+  #status { font-size:12px; color:var(--muted); padding-left:4px; }
+  #status.on { color:#3ccf5a; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:#3ccf5a; margin-right:5px; }
+  #emojiBtn { background:var(--field)!important; color:var(--txt)!important; padding:0 14px!important; font-size:22px!important; }
+  #emoji { display:none; flex-wrap:wrap; gap:2px; max-height:170px; overflow-y:auto; padding:8px; background:var(--panel); border-top:1px solid var(--border); }
+  #emoji.open { display:flex; }
+  #emoji span { font-size:26px; cursor:pointer; padding:4px; border-radius:8px; user-select:none; }
+  #emoji span:hover { background:var(--field); }
+  #peer option.unread { font-weight:700; }
   #offline { display:none; text-align:center; padding:6px; background:#a33; font-size:13px; }
 </style>
 </head>
@@ -90,7 +100,8 @@
 
 <div id="login">
   <h1>fami.mess</h1>
-  <input id="u" placeholder="имя" autocomplete="username" autocapitalize="none">
+  <input id="ph" type="tel" placeholder="номер телефона (+7 900 123-45-67)" autocomplete="tel">
+  <input id="u" placeholder="имя (для регистрации)" autocomplete="nickname" autocapitalize="none">
   <input id="p" type="password" placeholder="пароль" autocomplete="current-password">
   <button id="enter">Войти</button>
   <button id="reg" class="secondary">Зарегистрироваться</button>
@@ -100,7 +111,7 @@
 <div id="app">
   <div id="offline">нет соединения — переподключаюсь…</div>
   <div id="head">
-    <select id="peer"></select>
+    <div id="peerwrap"><select id="peer"></select><div id="status"></div></div>
     <button id="theme" class="icon" title="Тема">🌙</button>
     <button id="gear" class="icon" title="Настройки">⚙</button>
     <button id="out">Выйти</button>
@@ -112,7 +123,9 @@
     <button id="reset">Сбросить</button>
   </div>
   <div id="msgs"></div>
+  <div id="emoji"></div>
   <div id="send">
+    <button id="emojiBtn" type="button" title="Эмодзи">😊</button>
     <input id="txt" placeholder="сообщение…" autocomplete="off" enterkeyhint="send">
     <button id="go">➤</button>
   </div>
@@ -122,6 +135,9 @@ let auth = null, uid = null, ws = null, peer = null;
 
 const b64 = s => btoa(unescape(encodeURIComponent(s)));
 const mkAuth = (u,p) => "Basic " + b64(u+":"+p);
+const splitAuth = a => { const t = decodeURIComponent(escape(atob(a.split(" ")[1]))); const i = t.indexOf(":"); return [t.slice(0,i), t.slice(i+1)]; };
+const loginId = () => $("ph").value.trim() || $("u").value.trim();
+let peers = {};
 
 async function api(path, opts={}) {
   opts.headers = Object.assign({}, opts.headers, { Authorization: auth });
@@ -131,15 +147,15 @@ async function api(path, opts={}) {
 }
 
 async function doRegister() {
-  const u = $("u").value.trim(), p = $("p").value;
-  if (!u || !p) return $("err").textContent = "заполни имя и пароль";
+  const u = $("u").value.trim(), ph = $("ph").value.trim(), p = $("p").value;
+  if (!ph || !p) return $("err").textContent = "заполни номер телефона и пароль";
   try {
     const r = await fetch("/register", {
       method:"POST",
       headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({username:u, password:p})
+      body: JSON.stringify({username:u, phone:ph, password:p})
     });
-    if (r.status === 400) return $("err").textContent = "имя занято";
+    if (r.status === 400) return $("err").textContent = (await r.json().catch(()=>({}))).detail || "уже занято";
     if (!r.ok) throw new Error(await r.text());
     $("err").textContent = "готово, вхожу…";
     doLogin();
@@ -147,8 +163,8 @@ async function doRegister() {
 }
 
 async function doLogin() {
-  const u = $("u").value.trim(), p = $("p").value;
-  if (!u || !p) return $("err").textContent = "заполни имя и пароль";
+  const u = loginId(), p = $("p").value;
+  if (!u || !p) return $("err").textContent = "введи телефон (или имя) и пароль";
   auth = mkAuth(u,p);
   try {
     const me = await api("/me");
@@ -165,16 +181,26 @@ async function doLogin() {
   }
 }
 
-async function loadPeers() {
-  const list = await api("/users");
+const unread = new Set();
+function peerLabel(u) {
+  return (u.online ? "🟢 " : "⚪ ") + u.username + (u.phone ? " (+" + u.phone + ")" : "") + (unread.has(u.id) ? " •" : "");
+}
+function renderPeers() {
   const sel = $("peer"); sel.innerHTML = "";
-  for (const u of list) {
+  for (const u of Object.values(peers)) {
     const o = document.createElement("option");
-    o.value = u.id;
-    o.textContent = u.username;
+    o.value = u.id; o.textContent = peerLabel(u);
+    if (u.id === peer) o.selected = true;
     sel.appendChild(o);
   }
-  if (list.length) { peer = list[0].id; loadHistory(); }
+  const p = peers[peer], st = $("status");
+  if (p) { st.innerHTML = p.online ? '<span class="dot"></span>online' : "не в сети"; st.className = p.online ? "on" : ""; }
+  else { st.textContent = ""; }
+}
+async function loadPeers() {
+  const list = await api("/users");
+  peers = {}; for (const u of list) peers[u.id] = u;
+  if (!peers[peer] && list.length) { peer = list[0].id; renderPeers(); loadHistory(); } else renderPeers();
 }
 
 async function loadHistory() {
@@ -211,16 +237,27 @@ function connectWS() {
   ws = new WebSocket(`${proto}://${location.host}/ws`);
   ws.onopen = () => {
     $("offline").style.display = "none";
-    const [u,p] = atob(auth.split(" ")[1]).split(":");
+    const [u,p] = splitAuth(auth);
+    loadPeers().catch(()=>{});
     ws.send(JSON.stringify({username:u, password:p}));
   };
   ws.onmessage = e => {
     const m = JSON.parse(e.data);
     if (m.error) { localStorage.clear(); location.reload(); return; }
     if (m.delivered_ids) { markDelivered(m.delivered_ids); return; }
-    if (m.from === uid && m.to !== peer) return;
+    if (m.presence) {
+      if (peers[m.presence.id]) { peers[m.presence.id].online = m.presence.online; renderPeers(); }
+      else loadPeers().catch(()=>{});
+      return;
+    }
+    if (m.pong) return;
+    const other = m.from === uid ? m.to : m.from;
+    if (!peers[other]) loadPeers().catch(()=>{});
+    if (other !== peer) { if (m.from !== uid) { unread.add(other); renderPeers(); } return; }
     addMsg(m);
   };
+  clearInterval(window._ping);
+  window._ping = setInterval(() => { if (ws && ws.readyState === 1) ws.send('{"ping":1}'); }, 20000);
   ws.onclose = () => {
     $("offline").style.display = "block";
     setTimeout(connectWS, 2000);
@@ -266,7 +303,17 @@ $("reg").onclick = doRegister;
 $("enter").onclick = doLogin;
 $("go").onclick = sendMsg;
 $("txt").addEventListener("keydown", e => { if (e.key === "Enter") sendMsg(); });
-$("peer").onchange = e => { peer = +e.target.value; loadHistory(); };
+$("peer").onchange = e => { peer = +e.target.value; unread.delete(peer); renderPeers(); loadHistory(); };
+document.addEventListener("visibilitychange", () => { if (!document.hidden && ws && ws.readyState > 1) connectWS(); });
+window.addEventListener("online", () => { if (!ws || ws.readyState > 1) connectWS(); });
+const EMOJIS = "😀 😃 😄 😁 😆 😅 😂 🤣 😊 😇 🙂 😉 😍 🥰 😘 😋 😜 🤪 🤔 🤗 😎 🤩 🥳 😏 😒 😞 😢 😭 😤 😡 🤯 😱 😴 🤤 🙄 😬 🤐 😷 🤒 👍 👎 👌 ✌️ 🤞 🤝 🙏 👏 🙌 💪 👋 ❤️ 🧡 💛 💚 💙 💜 🖤 💔 💕 🔥 ✨ 🎉 🎂 🎁 ⭐ 🌈 ☀️ 🌙 🍕 🍔 🍟 🍺 ☕ 🐶 🐱 🐻 🦊 🌹 ✅ ❌ 💯".split(" ");
+for (const e of EMOJIS) { const sp = document.createElement("span"); sp.textContent = e; sp.onclick = () => insertEmoji(e); $("emoji").appendChild(sp); }
+function insertEmoji(e) {
+  const t = $("txt"), a = t.selectionStart ?? t.value.length, b = t.selectionEnd ?? a;
+  t.value = t.value.slice(0,a) + e + t.value.slice(b);
+  t.focus(); t.setSelectionRange(a+e.length, a+e.length);
+}
+$("emojiBtn").onclick = e => { e.stopPropagation(); $("emoji").classList.toggle("open"); };
 $("out").onclick = () => { localStorage.removeItem("fami_auth"); localStorage.removeItem("fami_uid"); location.reload(); };
 
 const saved = localStorage.getItem("fami_auth");

@@ -1,4 +1,4 @@
-import asyncio, hashlib, json, sqlite3
+import asyncio, hashlib, json, re, sqlite3
 from datetime import datetime, timezone
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Depends
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
@@ -24,6 +24,10 @@ def init_db():
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         username TEXT UNIQUE NOT NULL,
         password TEXT NOT NULL)""")
+    cols = [r["name"] for r in con.execute("PRAGMA table_info(users)")]
+    if "phone" not in cols:
+        con.execute("ALTER TABLE users ADD COLUMN phone TEXT")
+    con.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_phone ON users(phone) WHERE phone IS NOT NULL")
     con.execute("""CREATE TABLE IF NOT EXISTS messages (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         sender_id INTEGER NOT NULL,
@@ -34,18 +38,44 @@ def init_db():
     con.commit(); con.close()
 
 app = FastAPI()
+
+async def broadcast(payload: dict, skip: int | None = None):
+    async with lock:
+        targets = [s for k, s in online.items() if k != skip]
+    for t in targets:
+        try:
+            await t.send_json(payload)
+        except Exception:
+            pass
 security = HTTPBasic()
 
-def find_or_create_user(username: str, password: str) -> int:
+def norm_phone(v: str) -> str:
+    """Digits only, keeps a leading + ; returns '' if it doesn't look like a phone number."""
+    v = (v or "").strip()
+    d = re.sub(r"\D", "", v)
+    return d if 7 <= len(d) <= 15 and re.fullmatch(r"[+\d\s()\-.]+", v) else ""
+
+def find_or_create_user(login: str, password: str) -> int:
     # TEMPORARY testing bypass: password is ignored; unknown users are created on the fly.
-    username = (username or "").strip()
-    if not username:
+    # `login` is a phone number or a username.
+    login = (login or "").strip()
+    if not login:
         raise HTTPException(401, "неверный логин или пароль")
+    phone = norm_phone(login)
     con = db()
-    row = con.execute("SELECT id FROM users WHERE username=?", (username,)).fetchone()
+    row = None
+    if phone:
+        row = con.execute("SELECT id FROM users WHERE phone=?", (phone,)).fetchone()
     if row is None:
-        cur = con.execute("INSERT INTO users (username,password) VALUES (?,?)", (username, h(password or "")))
-        con.commit()
+        row = con.execute("SELECT id FROM users WHERE username=?", (login,)).fetchone()
+    if row is None:
+        name = login
+        try:
+            cur = con.execute("INSERT INTO users (username,password,phone) VALUES (?,?,?)",
+                              (name, h(password or ""), phone or None))
+            con.commit()
+        except sqlite3.IntegrityError:
+            con.close(); raise HTTPException(401, "неверный логин или пароль")
         uid = cur.lastrowid
     else:
         uid = row["id"]
@@ -58,19 +88,27 @@ def get_user(cred: HTTPBasicCredentials = Depends(security)) -> int:
 class Creds(BaseModel):
     username: str
     password: str
+    phone: str = ""
 
 @app.post("/register")
 def register(c: Creds):
+    name = c.username.strip()
+    phone = norm_phone(c.phone)
+    if c.phone.strip() and not phone:
+        raise HTTPException(400, "неверный номер телефона")
+    if not phone:
+        raise HTTPException(400, "укажи номер телефона")
+    if not name:
+        name = "+" + phone
     con = db()
     try:
-        con.execute("INSERT INTO users (username,password) VALUES (?,?)",
-                    (c.username.strip(), h(c.password)))
+        cur = con.execute("INSERT INTO users (username,password,phone) VALUES (?,?,?)",
+                          (name, h(c.password), phone))
         con.commit()
     except sqlite3.IntegrityError:
-        con.close(); raise HTTPException(400, "имя занято")
-    row = con.execute("SELECT id FROM users WHERE username=?", (c.username.strip(),)).fetchone()
+        con.close(); raise HTTPException(400, "имя или номер уже заняты")
     con.close()
-    return {"ok": True, "id": row["id"]}
+    return {"ok": True, "id": cur.lastrowid}
 
 @app.get("/me")
 def me(uid: int = Depends(get_user)):
@@ -79,9 +117,10 @@ def me(uid: int = Depends(get_user)):
 @app.get("/users")
 def users(uid: int = Depends(get_user)):
     con = db()
-    rows = con.execute("SELECT id, username FROM users WHERE id != ?", (uid,)).fetchall()
+    rows = con.execute("SELECT id, username, phone FROM users WHERE id != ?", (uid,)).fetchall()
     con.close()
-    return [{"id": r["id"], "username": r["username"]} for r in rows]
+    return [{"id": r["id"], "username": r["username"], "phone": r["phone"],
+             "online": r["id"] in online} for r in rows]
 
 @app.get("/history")
 def history(with_user: int, limit: int = 100, uid: int = Depends(get_user)):
@@ -112,9 +151,14 @@ async def ws(sock: WebSocket):
     con.close()
 
     async with lock:
+        old = online.get(uid)
         online[uid] = sock
+    if old is not None:
+        try: await old.close()
+        except Exception: pass
+    await broadcast({"presence": {"id": uid, "online": True}}, skip=uid)
     for p in pending:
-        await sock.send_json({"from": p["sender_id"], "text": p["text"], "at": p["created_at"]})
+        await sock.send_json({"id": p["id"], "from": p["sender_id"], "to": uid, "text": p["text"], "at": p["created_at"]})
         c = db(); c.execute("UPDATE messages SET delivered=1 WHERE id=?", (p["id"],)); c.commit(); c.close()
         async with lock:
             snd = online.get(p["sender_id"])
@@ -127,6 +171,8 @@ async def ws(sock: WebSocket):
     try:
         while True:
             data = json.loads(await sock.receive_text())
+            if data.get("ping"):
+                await sock.send_json({"pong": 1}); continue
             text = (data.get("text") or "").strip()
             to = int(data.get("to", 0))
             if not text or not to or to == uid:
@@ -142,7 +188,7 @@ async def ws(sock: WebSocket):
             delivered = False
             if target:
                 try:
-                    await target.send_json({"from": uid, "text": text, "at": now})
+                    await target.send_json({"id": mid, "from": uid, "to": to, "text": text, "at": now})
                     c = db(); c.execute("UPDATE messages SET delivered=1 WHERE id=?", (mid,))
                     c.commit(); c.close()
                     delivered = True
@@ -154,10 +200,18 @@ async def ws(sock: WebSocket):
         pass
     finally:
         async with lock:
-            if online.get(uid) is sock:
+            gone = online.get(uid) is sock
+            if gone:
                 online.pop(uid, None)
+        if gone:
+            await broadcast({"presence": {"id": uid, "online": False}})
 
 init_db()
+from fastapi.responses import RedirectResponse
+@app.get("/", include_in_schema=False)
+def root():
+    return RedirectResponse("/app/")
+
 app.mount("/app", StaticFiles(directory="static", html=True), name="app")
 
 if __name__ == "__main__":
