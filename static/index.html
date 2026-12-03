@@ -10,7 +10,10 @@
 <link rel="apple-touch-icon" href="icon-512.png">
 <title>fami.mess</title>
 <style>
-  :root { --bg:#1e1e2e; --panel:#2a2a3c; --me:#4a6cf7; --them:#3a3a4e; --txt:#e6e6f0; --muted:#888; }
+  :root { --bg:#1e1e2e; --panel:#2a2a3c; --me:#4a6cf7; --them:#3a3a4e; --txt:#e6e6f0; --muted:#888;
+          --field:#222; --border:#444; --me-txt:#fff; --them-txt:#e6e6f0; --fs:15px; }
+  :root[data-theme="light"] { --bg:#e9eef3; --panel:#fff; --me:#3390ec; --them:#fff; --txt:#1c1c1e; --muted:#6b7785;
+          --field:#f1f3f5; --border:#cfd6dd; --me-txt:#fff; --them-txt:#1c1c1e; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   html, body { height:100%; margin:0; overscroll-behavior:none; }
   body {
@@ -25,14 +28,14 @@
   }
   #login h1 { margin:0 0 8px; text-align:center; font-size:26px; }
   #login input {
-    padding:16px; border-radius:12px; border:1px solid #444;
-    background:#222; color:var(--txt); font-size:16px;
+    padding:16px; border-radius:12px; border:1px solid var(--border);
+    background:var(--field); color:var(--txt); font-size:16px;
   }
   #login button {
     padding:16px; border-radius:12px; border:0; font-size:16px;
     font-weight:600; color:#fff; background:var(--me);
   }
-  #login button.secondary { background:#3a3a4e; }
+  #login button.secondary { background:var(--them); color:var(--them-txt); }
   #err { color:#f77; text-align:center; min-height:20px; font-size:14px; }
   #app { display:none; flex:1; flex-direction:column; min-height:0; }
   #head {
@@ -40,31 +43,45 @@
     display:flex; align-items:center; gap:10px; flex-shrink:0;
   }
   #head select {
-    flex:1; padding:10px; border-radius:10px; background:#222;
-    color:var(--txt); border:1px solid #444; font-size:15px;
+    flex:1; padding:10px; border-radius:10px; background:var(--field);
+    color:var(--txt); border:1px solid var(--border); font-size:15px;
   }
   #head button {
     padding:10px 14px; border-radius:10px; border:0;
     background:#a33; color:#fff; font-weight:600;
   }
+  #head button.icon { background:var(--field); color:var(--txt); font-size:18px; padding:8px 12px; }
+  #settings {
+    display:none; position:absolute; right:10px; top:calc(env(safe-area-inset-top) + 58px); z-index:10;
+    background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:14px;
+    width:250px; box-shadow:0 8px 24px rgba(0,0,0,.35); flex-direction:column; gap:12px; font-size:14px;
+  }
+  #settings.open { display:flex; }
+  #settings label { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  #settings input[type=color] { width:44px; height:30px; padding:0; border:1px solid var(--border); border-radius:6px; background:none; }
+  #settings input[type=range] { width:130px; }
+  #settings button { padding:8px; border-radius:8px; border:1px solid var(--border); background:var(--field); color:var(--txt); }
   #msgs {
     flex:1; overflow-y:auto; padding:12px;
     display:flex; flex-direction:column; gap:6px; -webkit-overflow-scrolling:touch;
   }
-  .m { max-width:82%; padding:9px 13px; border-radius:16px; word-wrap:break-word; font-size:15px; }
-  .m.me { align-self:flex-end; background:var(--me); border-bottom-right-radius:4px; }
-  .m.them { align-self:flex-start; background:var(--them); border-bottom-left-radius:4px; }
-  .m small { display:block; opacity:.55; font-size:10px; margin-top:3px; }
+  .m { max-width:82%; padding:9px 13px; border-radius:16px; word-wrap:break-word; font-size:var(--fs); }
+  .m.me { align-self:flex-end; background:var(--me); color:var(--me-txt); border-bottom-right-radius:4px; }
+  .m.them { align-self:flex-start; background:var(--them); color:var(--them-txt); border-bottom-left-radius:4px; }
+  .m small { display:block; opacity:.6; font-size:10px; margin-top:3px; text-align:right; }
+  .tick { margin-left:4px; letter-spacing:-2px; }
+  .tick.done { opacity:1; color:#7fe3ff; font-weight:700; }
+  :root[data-theme="light"] .tick.done { color:#fff; }
   #send {
     display:flex; gap:8px; padding:10px; background:var(--panel); flex-shrink:0;
   }
   #send input {
     flex:1; padding:14px; border-radius:12px; border:0;
-    background:#222; color:var(--txt); font-size:16px;
+    background:var(--field); color:var(--txt); font-size:16px;
   }
   #send button {
     padding:0 22px; border-radius:12px; border:0;
-    background:var(--me); color:#fff; font-size:20px; font-weight:700;
+    background:var(--me); color:var(--me-txt); font-size:20px; font-weight:700;
   }
   #offline { display:none; text-align:center; padding:6px; background:#a33; font-size:13px; }
 </style>
@@ -84,7 +101,15 @@
   <div id="offline">нет соединения — переподключаюсь…</div>
   <div id="head">
     <select id="peer"></select>
+    <button id="theme" class="icon" title="Тема">🌙</button>
+    <button id="gear" class="icon" title="Настройки">⚙</button>
     <button id="out">Выйти</button>
+  </div>
+  <div id="settings">
+    <label>Мои сообщения <input type="color" id="cMe"></label>
+    <label>Чужие сообщения <input type="color" id="cThem"></label>
+    <label>Размер текста <input type="range" id="fs" min="12" max="24" step="1"></label>
+    <button id="reset">Сбросить</button>
   </div>
   <div id="msgs"></div>
   <div id="send">
@@ -166,11 +191,20 @@ function addMsg(m) {
   const t = new Date(m.at);
   const hh = t.getHours().toString().padStart(2,"0");
   const mm = t.getMinutes().toString().padStart(2,"0");
-  d.innerHTML = `${esc(m.text)}<small>${hh}:${mm}</small>`;
+  const tick = m.from === uid ? `<span class="tick${m.delivered ? " done" : ""}">${m.delivered ? "✓✓" : "✓"}</span>` : "";
+  if (m.id) d.dataset.id = m.id;
+  d.innerHTML = `${esc(m.text)}<small>${hh}:${mm}${tick}</small>`;
   $("msgs").appendChild(d);
   $("msgs").scrollTop = $("msgs").scrollHeight;
 }
 const esc = s => s.replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+function markDelivered(ids) {
+  for (const id of ids) {
+    const t = document.querySelector(`.m[data-id="${id}"] .tick`);
+    if (t) { t.textContent = "✓✓"; t.classList.add("done"); }
+  }
+}
 
 function connectWS() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
@@ -183,6 +217,8 @@ function connectWS() {
   ws.onmessage = e => {
     const m = JSON.parse(e.data);
     if (m.error) { localStorage.clear(); location.reload(); return; }
+    if (m.delivered_ids) { markDelivered(m.delivered_ids); return; }
+    if (m.from === uid && m.to !== peer) return;
     addMsg(m);
   };
   ws.onclose = () => {
@@ -200,12 +236,38 @@ function sendMsg() {
   $("txt").focus();
 }
 
+const DEF = {me:"#4a6cf7", them:"#3a3a4e", fs:15};
+const LIGHT = {me:"#3390ec", them:"#ffffff"};
+const root = document.documentElement;
+const pref = JSON.parse(localStorage.getItem("fami_prefs") || "{}");
+const savePrefs = () => localStorage.setItem("fami_prefs", JSON.stringify(pref));
+function applyPrefs() {
+  const theme = pref.theme || "dark";
+  root.dataset.theme = theme;
+  $("theme").textContent = theme === "dark" ? "🌙" : "☀";
+  const me = pref.me || (theme === "light" ? LIGHT.me : DEF.me);
+  const them = pref.them || (theme === "light" ? LIGHT.them : DEF.them);
+  root.style.setProperty("--me", me);
+  root.style.setProperty("--them", them);
+  root.style.setProperty("--fs", (pref.fs || DEF.fs) + "px");
+  $("cMe").value = me; $("cThem").value = them; $("fs").value = pref.fs || DEF.fs;
+  document.querySelector('meta[name="theme-color"]').content = theme === "light" ? "#ffffff" : "#1e1e2e";
+}
+$("theme").onclick = () => { pref.theme = (pref.theme === "light") ? "dark" : "light"; delete pref.me; delete pref.them; savePrefs(); applyPrefs(); };
+$("gear").onclick = e => { e.stopPropagation(); $("settings").classList.toggle("open"); };
+document.addEventListener("click", e => { if (!$("settings").contains(e.target)) $("settings").classList.remove("open"); });
+$("cMe").oninput = e => { pref.me = e.target.value; savePrefs(); applyPrefs(); };
+$("cThem").oninput = e => { pref.them = e.target.value; savePrefs(); applyPrefs(); };
+$("fs").oninput = e => { pref.fs = +e.target.value; savePrefs(); applyPrefs(); };
+$("reset").onclick = () => { delete pref.me; delete pref.them; delete pref.fs; savePrefs(); applyPrefs(); };
+applyPrefs();
+
 $("reg").onclick = doRegister;
 $("enter").onclick = doLogin;
 $("go").onclick = sendMsg;
 $("txt").addEventListener("keydown", e => { if (e.key === "Enter") sendMsg(); });
 $("peer").onchange = e => { peer = +e.target.value; loadHistory(); };
-$("out").onclick = () => { localStorage.clear(); location.reload(); };
+$("out").onclick = () => { localStorage.removeItem("fami_auth"); localStorage.removeItem("fami_uid"); location.reload(); };
 
 const saved = localStorage.getItem("fami_auth");
 if (saved) {

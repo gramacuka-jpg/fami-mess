@@ -76,12 +76,13 @@ def users(uid: int = Depends(get_user)):
 @app.get("/history")
 def history(with_user: int, limit: int = 100, uid: int = Depends(get_user)):
     con = db()
-    rows = con.execute("""SELECT sender_id, text, created_at FROM messages
+    rows = con.execute("""SELECT id, sender_id, text, created_at, delivered FROM messages
         WHERE (sender_id=? AND receiver_id=?) OR (sender_id=? AND receiver_id=?)
         ORDER BY id DESC LIMIT ?""",
         (uid, with_user, with_user, uid, limit)).fetchall()
     con.close()
-    return [{"from": r["sender_id"], "text": r["text"], "at": r["created_at"]}
+    return [{"id": r["id"], "from": r["sender_id"], "text": r["text"], "at": r["created_at"],
+             "delivered": bool(r["delivered"])}
             for r in reversed(rows)]
 
 @app.websocket("/ws")
@@ -106,6 +107,13 @@ async def ws(sock: WebSocket):
     for p in pending:
         await sock.send_json({"from": p["sender_id"], "text": p["text"], "at": p["created_at"]})
         c = db(); c.execute("UPDATE messages SET delivered=1 WHERE id=?", (p["id"],)); c.commit(); c.close()
+        async with lock:
+            snd = online.get(p["sender_id"])
+        if snd:
+            try:
+                await snd.send_json({"delivered_ids": [p["id"]]})
+            except Exception:
+                pass
 
     try:
         while True:
@@ -122,13 +130,17 @@ async def ws(sock: WebSocket):
             c.commit(); c.close()
             async with lock:
                 target = online.get(to)
+            delivered = False
             if target:
                 try:
                     await target.send_json({"from": uid, "text": text, "at": now})
                     c = db(); c.execute("UPDATE messages SET delivered=1 WHERE id=?", (mid,))
                     c.commit(); c.close()
+                    delivered = True
                 except Exception:
                     pass
+            await sock.send_json({"id": mid, "from": uid, "to": to, "text": text, "at": now,
+                                  "delivered": delivered})
     except WebSocketDisconnect:
         pass
     finally:
