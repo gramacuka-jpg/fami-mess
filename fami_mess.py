@@ -136,6 +136,7 @@ async def ws(sock: WebSocket):
             if online.get(uid) is sock:
                 online.pop(uid, None)
 
+init_db()
 app.mount("/app", StaticFiles(directory="static", html=True), name="app")
 
 if __name__ == "__main__":
